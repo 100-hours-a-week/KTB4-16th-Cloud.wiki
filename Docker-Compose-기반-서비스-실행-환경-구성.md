@@ -15,7 +15,7 @@ services:
     expose:
       - "3000"
     networks:
-      - app-network
+      - app-net
     logging:
       driver: gcplogs
       options:
@@ -33,7 +33,7 @@ services:
     expose:
       - "8080"
     networks:
-      - app-network
+      - app-net
     logging:
       driver: gcplogs
       options:
@@ -41,15 +41,20 @@ services:
         labels: "service=backend"
              
 	ai:
-		image: asia-northeast3-docker.pkg.dev/my-project/my-repo/ai:0.0.1
+		image: asia-northeast3-docker.pkg.dev/${GCP_PROJECT_ID}/muro/ai:{IMAGE_TAG}
 		container_name: ai_worker
 		env_file:
-			- .env
+			- ./ai.env
 		ports:
 			- 8000:8000
 		networks:
 			- app-net
 		restart: unless-stopped 
+	  logging:
+      driver: gcplogs
+      options:
+        gcp-project: ${GCP_PROJECT_ID}
+        labels: "service=ai"
 			
 	nginx:
 		image: nginx:latest
@@ -80,7 +85,6 @@ services:
     app-net:
       driver: bridge
 	
-	- .[내 컴퓨터 경로] : [컨테이너 내부 경로]
 ```
 
 ### Docker Volume이 왜 필요할까?
