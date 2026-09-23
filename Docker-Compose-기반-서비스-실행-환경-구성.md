@@ -2,12 +2,11 @@
 # 1. Docker-compose
 
 ```yaml
-services:
+name: muro
 
+services:
   frontend:
-    build:
-      context: ./frontend
-    image: asia-northeast3-docker.pkg.dev/${GCP_PROJECT_ID}/muro/frontend:${IMAGE_TAG}
+    image: asia-northeast3-docker.pkg.dev/${GCP_PROJECT_ID}/frontend/frontend:${IMAGE_TAG}
     container_name: frontend
     restart: unless-stopped
     env_file:
@@ -16,75 +15,93 @@ services:
       - "3000"
     networks:
       - app-net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
     logging:
       driver: gcplogs
       options:
         gcp-project: ${GCP_PROJECT_ID}
         labels: "service=frontend"
-        
+
   backend:
-    build:
-      context: ./backend
-    image: asia-northeast3-docker.pkg.dev/${GCP_PROJECT_ID}/muro/backend:${IMAGE_TAG}
+    image: asia-northeast3-docker.pkg.dev/${GCP_PROJECT_ID}/backend/backend:${IMAGE_TAG}
     container_name: backend
     restart: unless-stopped
     env_file:
-      - ./backend.env   
+      - ./backend.env
     expose:
       - "8080"
     networks:
       - app-net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
     logging:
       driver: gcplogs
       options:
         gcp-project: ${GCP_PROJECT_ID}
         labels: "service=backend"
-             
-	ai:
-		image: asia-northeast3-docker.pkg.dev/${GCP_PROJECT_ID}/muro/ai:{IMAGE_TAG}
-		container_name: ai_worker
-		env_file:
-			- ./ai.env
-		ports:
-			- 8000:8000
-		networks:
-			- app-net
-		restart: unless-stopped 
-	  logging:
+
+  ai:
+    image: asia-northeast3-docker.pkg.dev/${GCP_PROJECT_ID}/ai/ai:${IMAGE_TAG}
+    container_name: ai
+    restart: unless-stopped
+    env_file:
+      - ./ai.env
+    expose:
+      - "8000"
+    networks:
+      - app-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    logging:
       driver: gcplogs
       options:
         gcp-project: ${GCP_PROJECT_ID}
         labels: "service=ai"
-			
-	nginx:
-		image: nginx:latest
-		container_name: nginx
-		ports:
-			- 80:80
-			- 443:443
-		volumes:
-			- ./data/nginx:/etc/nginx/conf.d:ro
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./data/nginx:/etc/nginx/conf.d:ro
       - ./data/certbot/conf:/etc/letsencrypt:ro
       - ./data/certbot/www:/var/www/certbot:ro
-		depends_on:
-			- web
-      - api
-			- ai
-			- certbot
-		networks:
-			- app-net
-		restart: always
-	
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+      ai:
+        condition: service_healthy
+    networks:
+      - app-net
+
   certbot:
     image: certbot/certbot
+    profiles: ["certbot"]
     volumes:
       - ./data/certbot/conf:/etc/letsencrypt
       - ./data/certbot/www:/var/www/certbot
-          
-  networks:
-    app-net:
-      driver: bridge
-	
+
+networks:
+  app-net:
+    driver: bridge
 ```
 
 ### Docker Volume이 왜 필요할까?
