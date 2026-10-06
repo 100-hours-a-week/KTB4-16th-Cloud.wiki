@@ -5,5 +5,6 @@
 - [[서비스별 Dockerfile 및 Nginx|Dockerfile 및 Nginx]]
 - [[Docker Compose 기반 서비스 실행 환경 구성|Docker Compose 기반 서비스 실행 환경 구성]]
 - [[CI/CD 파이프라인 구성|CI/CD 파이프라인 구성]]
+- [[IaC 검토 및 기본 인프라 구성|IaC 검토 및 기본 인프라 구성]]
 
 </details>
