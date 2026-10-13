@@ -21,5 +21,7 @@
 <summary>📖 v2 Wiki</summary>
 
 - [[IaC 도입 검토 및 구현|IaC 도입 검토 및 구현]]
+- [[CI/CD 파이프라인 구성|CI/CD 파이프라인 구성]]
+- [[롤링 배포 및 롤백 절차|롤링 배포 및 롤백 절차]]
 
 </details>
