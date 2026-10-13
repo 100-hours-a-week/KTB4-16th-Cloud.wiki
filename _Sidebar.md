@@ -15,3 +15,11 @@
 - [[GCP 비용 예측|GCP 비용 예측]]
 
 </details>
+
+<details>
+
+<summary>📖 v2 Wiki</summary>
+
+- [[IaC 도입 검토 및 구현|IaC 도입 검토 및 구현]]
+
+</details>
