@@ -1,8 +1,5 @@
-<h2>Fault Injection</h2>
-<p>&lt;aside&gt;<br>
-💡</p>
-<p>운영하면서 경험하면 좋을거 같고 경험이 없으면 장애대응 폴트인젝션 하기</p>
-<h2>1. 모니터링 블랙아웃 초기 설계</h2>
+<h2>1. Fault Injection</h2>
+
 
 
 <h2>2. AZ 장애</h2>
