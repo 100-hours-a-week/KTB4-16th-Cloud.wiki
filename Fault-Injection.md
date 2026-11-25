@@ -1,8 +1,8 @@
-<h2>1. Fault Injection</h2>
+<h2>Fault Injection</h2>
 
 
 
-<h2>2. AZ 장애</h2>
+<h2>1. AZ 장애</h2>
 <ul>
 <li>각 애플리케이션 Pod는 1개의 AZ당 2대씩 배치
 <ul>
@@ -436,11 +436,78 @@ Caused by: java.net.SocketException: Connection timed out
 </ul>
 </li>
 </ul>
-</li>
-</ul>
 <p><a href="https://waspro.tistory.com/406">https://waspro.tistory.com/406</a></p>
 <p><a href="https://like-while.tistory.com/69">https://like-while.tistory.com/69</a></p>
-<!-- notionvc: 3d8d0ac1-570d-48e2-8c8f-3d9ad4d0146e -->## Fault Injection
+</li>
+</ul>
+<h3>2-3. 3번째 AZ-B 장애 (RDS Failover, Network, EBS, ASG)</h3>
+<p>FIS 시작 시간 10:27:23</p>
+<ul>
+<li>2차 장애 대응과 달라진 점
+<ul>
+<li>JDBC URL에 connectTimeout=5000&amp;socketTimeout=30000 추가</li>
+<li>응답 없는 DB 연결을 OS가 아니라 애플리케이션이 30초 안에 끊게 함</li>
+</ul>
+</li>
+<li>해결된 문제
+<ul>
+<li>장애 복구 시간 16분 → 약 2분</li>
+<li>FIS 중 실패율 18.5% → 0.82%</li>
+<li>FIS 종료 후 실패율 34.0% → 0.04%</li>
+<li>커넥션 풀 막힘 15분 50초 → 약 2분</li>
+</ul>
+</li>
+<li>RDS Failover 완료 시간
+<ul>
+<li>10:27:42 ~ 10:29:26</li>
+<li>chat 10:28:21, api 10:28:34, ai 10:29:26 완료</li>
+<li>Failover 시간 39 ~ 40초 (1, 2차와 비슷)</li>
+<li>출처: RDS → Events</li>
+</ul>
+</li>
+<li>정상 오류 인지 구간 파악
+<ul>
+<li>10:27:36 ~ 10:28:34 문제가 있어야 하는 구간 (2b 차단 ~ chat·api,ai Failover 완료)</li>
+<li>10:28:34 이후: socketTimeout이 매달린 연결을 끊어 주니 곧바로 정상 처리가 가능해야 함 (조건)</li>
+</ul>
+</li>
+</ul>
+<h2>Fault Injection 결과</h2>
+<ul>
+<li>DB Failover 완료 이후</li>
+<li>요청 18만 4,095건 중 48건 실패, 실패율 0.026%</li>
+<li>48건 모두 완료 후 1분 안에 발생, 그 뒤로는 0건</li>
+<li>응답 속도
+<ul>
+<li>chat, api 완료 직후부터 p50 50~60ms, p95 140~170ms</li>
+<li>약 1분 동안 p99가 1.4 ~ 2.9초로 튀는 요청이 일부 존재</li>
+<li>전체 Failover 완료 1분 뒤부터 p95 72~80ms, p99 약 190ms로 안정</li>
+</ul>
+</li>
+<li>SLO 99.9% 기준 Error Budget
+<ul>
+<li>Failover 이후 구간 실패율 0.026%로 기준 0.1% 안에 들어옴</li>
+<li>FIS 10분 전체로 보면 실패율 0.82%라 이 구간만 놓고는 기준을 넘음
+<ul>
+<li>이를 해결하기 위해선
+<ul>
+<li>Multi-AZ DB 클러스터</li>
+<li>RDS Proxy 도입</li>
+<li>= 비용 증가이기 때문에 고려하지 현재 서비스 상황에서 고려하지 않음</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>한 달 기준 Error Budget 43분 12초 중 이번 장애(약 2분)가 약 4.6% 사용
+<ul>
+<li>같은 AZ 장애가 한 달에 20번 넘게 나야 예산을 다 쓸 수 있음</li>
+<li>재해에도 Error Budget을 지키는 구성 완료</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<!-- notionvc: 00f1dfc5-f673-428b-af14-45b9f883728a -->## Fault Injection
 
 <aside>
 💡
@@ -875,9 +942,49 @@ sysctl net.ipv4.tcp_retries2
                 - 2b 장애 때 매달린 연결이 15분 50초 → 30초 안에 풀린다.
             - 검증 방법
                 - 3차 2b 장애 훈련에서 매달린 연결이 30초 안에 끊기는지 확인한다.
-                
+    
+    https://waspro.tistory.com/406
+    
+    https://like-while.tistory.com/69
     
 
-https://waspro.tistory.com/406
+### 2-3. 3번째 AZ-B 장애 (RDS Failover, Network, EBS, ASG)
 
-https://like-while.tistory.com/69
+FIS 시작 시간 10:27:23
+
+- 2차 장애 대응과 달라진 점
+    - JDBC URL에 connectTimeout=5000&socketTimeout=30000 추가
+    - 응답 없는 DB 연결을 OS가 아니라 애플리케이션이 30초 안에 끊게 함
+- 해결된 문제
+    - 장애 복구 시간 16분 → 약 2분
+    - FIS 중 실패율 18.5% → 0.82%
+    - FIS 종료 후 실패율 34.0% → 0.04%
+    - 커넥션 풀 막힘 15분 50초 → 약 2분
+- RDS Failover 완료 시간
+    - 10:27:42 ~ 10:29:26
+    - chat 10:28:21, api 10:28:34, ai 10:29:26 완료
+    - Failover 시간 39 ~ 40초 (1, 2차와 비슷)
+    - 출처: RDS → Events
+- 정상 오류 인지 구간 파악
+    - 10:27:36 ~ 10:28:34 문제가 있어야 하는 구간 (2b 차단 ~ chat·api,ai Failover 완료)
+    - 10:28:34 이후: socketTimeout이 매달린 연결을 끊어 주니 곧바로 정상 처리가 가능해야 함 (조건)
+
+## Fault Injection 결과
+
+- DB Failover 완료 이후
+- 요청 18만 4,095건 중 48건 실패, 실패율 0.026%
+- 48건 모두 완료 후 1분 안에 발생, 그 뒤로는 0건
+- 응답 속도
+    - chat, api 완료 직후부터 p50 50~60ms, p95 140~170ms
+    - 약 1분 동안 p99가 1.4 ~ 2.9초로 튀는 요청이 일부 존재
+    - 전체 Failover 완료 1분 뒤부터 p95 72~80ms, p99 약 190ms로 안정
+- SLO 99.9% 기준 Error Budget
+    - Failover 이후 구간 실패율 0.026%로 기준 0.1% 안에 들어옴
+    - FIS 10분 전체로 보면 실패율 0.82%라 이 구간만 놓고는 기준을 넘음
+        - 이를 해결하기 위해선
+            - Multi-AZ DB 클러스터
+            - RDS Proxy 도입
+            - = 비용 증가이기 때문에 고려하지 현재 서비스 상황에서 고려하지 않음
+    - 한 달 기준 Error Budget 43분 12초 중 이번 장애(약 2분)가 약 4.6% 사용
+        - 같은 AZ 장애가 한 달에 20번 넘게 나야 예산을 다 쓸 수 있음
+        - 재해에도 Error Budget을 지키는 구성 완료
