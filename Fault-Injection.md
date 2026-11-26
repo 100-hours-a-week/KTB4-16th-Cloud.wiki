@@ -1,51 +1,122 @@
+<h1>Fault Injetion</h1>
+<ul>
+<li>각 애플리케이션 Pod는 1개의 AZ당 2대씩 배치</li>
+</ul>
+<h3>1. 1번째 AZ-C 장애  (Network, EBS, ASG)</h3>
+<ul>
+<li>
+<p>2c private·data 서브넷 네트워크 차단,</p>
+</li>
+<li>
+<p>2c PVC EBS(Redis·Vault·Prometheus-0·Loki-0) I/O 멈춤,</p>
+</li>
+<li>
+<p>2c ASG 증설 막기</p>
+</li>
+<li>
+<p>chat·ai RDS failover</p>
+</li>
+<li>
+<p>RDS Failover 30초 소요 잘 넘어가는거 확인 완료</p>
+</li>
+</ul>
+<h3>문제들 정리</h3>
+<h4>로그인 불가</h4>
+<ul>
+<li>로그를 통한 확인</li>
+</ul>
+<pre><code class="language-yaml">io.lettuce.core.RedisCommandTimeoutException:  // Redis timeout?
+Command timed out after 1 second(s)
 
+2026-11-23 16:57:37.5922026-11-23T16:57:37.589+09:00 ERROR 1 --- [mulo] 
+[io-8080-exec-36] c.k.t.m.g.e.GlobalExceptionHandler       : 처리되지 않은 예외
 
+2026-11-23 16:56:14.441	at org.apache.catalina.valves.ErrorReportValve.invoke(
+ErrorReportValve.java:86) ~[tomcat-embed-core-11.0.24.jar!/:na]
 
-<h1>Fault Injection</h1>
-<h2>1. AZ 장애</h2>
+2026-11-23 16:56:14.441	at 
+org.springframework.security.web.access.ExceptionTranslationFilter.doFilter
+(ExceptionTranslationFilter.java:120) ~[spring-security-web-7.1.1.jar!/:7.1.1]
+
+2026-11-23 16:56:14.441	at org.springframework.security
+.web.access.ExceptionTranslationFilter.doFilter(ExceptionTranslationFilter
+.java:126) ~[spring-security-web-7.1.1.jar!/:7.1.1]
+
+2026-11-23 16:56:14.441	at 
+io.lettuce.core.internal.ExceptionFactory.createTimeoutException
+(ExceptionFactory.java:63) 
+~[lettuce-core-7.5.2.RELEASE.jar!/:7.5.2.RELEASE/5728917]
+</code></pre>
 <ul>
-<li>각 애플리케이션 Pod는 1개의 AZ당 2대씩 배치
-<ul>
-<li>FE
-<ul>
-<li>A : 2 pod</li>
-<li>C : 2 pod</li>
+<li>RedisTimeout 예외가 가장 먼저보였다</li>
+<li>로그인하는데 Redis Timeout?</li>
+<li>로그인 과정에 Redis가 개입했다는 사실 확인 코드 파보자</li>
 </ul>
-</li>
-<li>BE
+<pre><code class="language-java">if (authorization != null &amp;&amp; authorization.startsWith(BEARER_PREFIX)) {
+            JwtTokenProvider.AccessTokenDetails tokenDetails;
+            try {
+                tokenDetails = jwtTokenProvider.extractAccessTokenDetails(
+                        authorization.substring(BEARER_PREFIX.length()));
+            } catch (JwtException exception) {
+                securityErrorWriter.write(response, ErrorCode.UNAUTHORIZED);
+                return;
+            }
+
+            boolean revoked;
+            try {
+                revoked = tokenDetails.sessionId() == null
+                        ? sessionRevocationStore.areLegacyUserTokensRevoked(tokenDetails.userId())
+                        : sessionRevocationStore.isSessionRevoked(tokenDetails.sessionId());
+            } catch (RuntimeException exception) {
+                securityErrorWriter.write(response, ErrorCode.INTERNAL_SERVER_ERROR);
+                return;
+            }
+            
+            
+            
+    @Override
+    public boolean isSessionRevoked(String sessionId) {
+        return commands().exists(sessionKey(sessionId)) &gt; 0;
+    }
+</code></pre>
+<p>로그인한 요청 → SecurityConfig:108의 필터 → JwtAuthenticationFilter:62에서 Redis에 EXISTS mulo:security:revoked-session:&lt;세션ID&gt; 조회 → Redis가 응답하지 않으면 1초 timeout → :64에서 500 응답하는 것으로 설정되어있었음</p>
+<p>그렇다면 로그인을 하기 위해선 Redis Pod가 죽으면 안된다는 결론이 나옴</p>
+<p>그렇다면 이것을 해결하기 위해</p>
+<p>Sentinel 구성을 생각해야함 센티넬을 하면서 2가지 조건이 필요함</p>
+<p>조건 1: master가 누구인지 알아내기</p>
 <ul>
-<li>A : 2 pod</li>
-<li>C : 2 pod</li>
+<li>Redis에 INFO replication이라고 물으면 role:master 또는 role:slave라고 답합니다.</li>
+<li>프록시가 이 답을 직접 확인해서 role:master인 쪽으로만 보내야 합니다.</li>
 </ul>
-</li>
-<li>AI
+<p>조건 2: Pub/Sub 연결을 끊지 않고 통과시키기</p>
 <ul>
-<li>A : 2 pod</li>
-<li>B : 2 pod</li>
+<li>채팅과 알림은 Redis에 &quot;이 채널 메시지 오면 알려 줘&quot;라며 연결을 계속 열어 둡니다(SUBSCRIBE).</li>
+<li>프록시가 이 긴 연결을 그대로 이어 줘야 합니다.</li>
 </ul>
-</li>
-<li>envoy
+<p><a href="https://app.notion.com/p/11-23-Fault-Injection-421a4d6a830980a694f0f65525a04744?pvs=21">11/23~ Fault Injection 추가 공부</a></p>
+<p>HA proxy 설정 후</p>
+<h3>1-2. 2번째 AZ-C 장애 (Network, EBS, ASG)</h3>
+<p>2026-11-24 2c AZ 장애 훈련(FIS) 문제 확인.</p>
+<ol>
+<li><strong>장애 후 Pod가 한 AZ에 몰린 채 남음</strong>: 장애 중 2c 노드가 분산 계산에서 빠져 backend·frontend·Envoy가 모두 2a로 옮겨졌고, 2c가 복구된 뒤에도 그대로 남았습니다(현재 backend 4, frontend 4, Envoy 4개가 2a 워커 1대에 있음). <code>topologySpreadConstraints</code>는 배치할 때만 적용되기 때문입니다. 이 상태에서 2a가 죽으면 서비스 전체가 멈춥니다.</li>
+<li><strong>죽은 Pod로 요청이 계속 감</strong>: Gateway에 BackendTrafficPolicy가 없어, 노드가 NotReady로 바뀌어 엔드포인트에서 빠지기까지(1~2분) Envoy가 응답 없는 2c Pod로 요청을 보냈습니다.</li>
+<li>ALB 상태 검사</li>
+</ol>
+<h3>1-3. 3번째 AZ-C 장애 (Network, EBS, ASG)</h3>
+<h3>장애 직후 약 50초 멈춤<strong>원인 추정</strong></h3>
+<p>멈춘 구간이 끝난 때가 2c 노드가 NotReady로 바뀐 10:42:08과 같다. Envoy Service가 <code>externalTrafficPolicy: Cluster</code>라서, ALB가 살아 있는 2a 노드로 보낸 요청도 kube-proxy가 2c의 Envoy Pod로 넘길 수 있다.</p>
+<p><strong>다음 조치:</strong> <code>externalTrafficPolicy: Local</code>로 바꿔 각 노드가 자기 노드의 Envoy로만 보내게 한다. 그러면 ALB 상태 검사(약 20초)만으로 2c를 뺄 수 있다. Envoy가 없는 노드는 ALB에서 unhealthy가 되므로 general 노드마다 Envoy가 있는지 함께 확인한다.</p>
+<h3>2-1. 1번째 AZ-B 장애 (RDS Faliover, Network, EBS, ASG)</h3>
 <ul>
-<li>A : 2 pod</li>
-<li>C : 2 pod</li>
-</ul>
-</li>
-<li>Chat
-<ul>
-<li>B : 2 pod</li>
-<li>C : 2 pod</li>
-</ul>
-</li>
-</ul>
-</li>
+<li>FIS 시작 시간 11:54:36</li>
 </ul>
 
-실험 | 네트워크 차단 | EBS | 노드 증설 ASG | RDS Faliover
+구간 (FIS 시작 기준) | 요청 | 실패 | p95 | 상태
 -- | -- | -- | -- | --
-az-outage 2a | 2a 서브넷 | Prometheus-1, Loki-1 | ai·api·system 2a | 없음 (2a에 주 DB 없음)
-az-outage 2b | 2b 서브넷 | 없음 | ai·chat 2b | api
-az-outage 2c | 2c 서브넷 | Redis, Vault, Prometheus-0, Loki-0 | api·chat·system 2c | chat, ai
-stop-general 2a / 2c | general 노드 1대씩 멈춤 |   |   |  
+0 ~ 90초 | 6,972 | 1,762 | 5,003ms | 전면 장애
+90 ~ 245초 | 28,558 | 743 | 1,629ms | 느림·간헐 실패
+245 ~ 614초 (장애 계속) | 139,319 | 31 | 116ms | 정상
+장애 종료 후 | 96,325 | 49 | 70ms | 정상
 
 
 <ul>
@@ -479,7 +550,7 @@ Caused by: java.net.SocketException: Connection timed out
 <li>48건 모두 완료 후 1분 안에 발생, 그 뒤로는 0건</li>
 <li>응답 속도
 <ul>
-<li>chat, api 완료 직후부터 p50 50~60ms, p95 140~170ms</li>
+<li>p50 50, p95 170ms</li>
 <li>약 1분 동안 p99가 1.4 ~ 2.9초로 튀는 요청이 일부 존재</li>
 <li>전체 Failover 완료 1분 뒤부터 p95 72~80ms, p99 약 190ms로 안정</li>
 </ul>
@@ -507,87 +578,9 @@ Caused by: java.net.SocketException: Connection timed out
 </ul>
 </li>
 </ul>
-<!-- notionvc: 00f1dfc5-f673-428b-af14-45b9f883728a -->## Fault Injection
-
-<aside>
-💡
-
-장애 대응 훈련
-
-</aside>
-
-### 우리 서비스에서 가장 잘 맞는 Fault Injection은 뭐가 있을까
-
-CD 트리거 막 넣어보기
-
-hpa 부하넣었다가 파드도 스케줄링하고 파드 노드가 스케줄링이 안된다던지 
-
-cd트리거 때문에 중단시간이 생긴다던지
-
-모니터링 블랙아웃 생긴다던지
-
-운영하면서 경험하면 좋을거 같고 경험이 없으면 장애대응 폴트인젝션 하기
-
-## 1. 모니터링 블랙아웃 초기 설계
-
-```yaml
-Prometheus : 총 2개의 Pod 배치, 다른 AZ(2a·2c)에 각 1대씩 배치
-             - podAntiAffinity hard (topologyKey: topology.kubernetes.io/zone) → 같은 AZ에 2개가 뜨지 않음
-             - EBS도 Pod가 뜬 AZ에 각자 생성 (StorageClass volumeBindingMode: WaitForFirstConsumer)
-             - 두 Pod가 같은 대상을 각자 수집 → AZ 하나가 죽어도 남은 쪽이 계속 수집
-             - 새로 뜬 Pod는 빈 상태로 시작, 보존 기간(3일)이 지나면 두 Pod의 데이터가 같아짐
-
-Grafana : 총 2개의 Pod 배치, 다른 AZ(2a·2c)에 각 1대씩 배치
-          - topologySpreadConstraints (zone, maxSkew 1, DoNotSchedule) + PDB minAvailable 1
-          - 대시보드는 Git(mulo-backend.json)에서 받아 옴 → DB 없이도 두 Pod가 같은 대시보드를 보여 줌
-          - 로그인 세션은 Pod마다 따로 저장(SQLite) → Envoy BackendTrafficPolicy(쿠키 ConsistentHash)로
-            같은 사용자를 같은 Pod에 고정
-          - AZ 장애 시 남은 Pod로 넘어감 (로그인만 한 번 다시)
-          - 노드 장애 시 30초 뒤 다른 노드로 이동 (not-ready·unreachable tolerationSeconds 30, 기본 300)
-
-Loki : 총 2개의 Pod 배치, system 노드가 있는 다른 AZ(2a·2c)에 각 1대씩 배치
-       - podAntiAffinity required (zone), WAL용 EBS는 각자 자기 AZ에 생성, 로그 원본은 S3에 저장
-       - replication_factor 1 + ingester.autoforget_unhealthy true
-       - 복제 2를 쓰지 않은 이유: 쓰기 정족수가 floor(RF/2)+1 = 2라서 하나만 죽어도 모든 쓰기가 실패함
-       - AZ 장애 시 약 1분(heartbeat_timeout) 뒤 죽은 쪽을 링에서 빼고 남은 쪽이 모든 로그를 받음
-       - 죽은 쪽에서 아직 S3에 올리지 못한 최근 로그는 그 AZ가 돌아올 때 WAL로 복구
-
-kube-state-metrics / prometheus-operator : 각 1개 유지
-       - kube-state-metrics를 2개로 두면 같은 지표가 두 번 수집되어 합계가 2배가 됨
-       - 대신 노드 장애 시 30초 뒤 다른 노드로 이동 (tolerationSeconds 30) → 1~2분 안에 복구
-
-남은 위험 : Redis·Vault는 EBS가 2c에만 있음 → 2c 장애 시 채팅 실시간 전달·시크릿 갱신 중단
-```
-
-## 결과
-
-## 2. AZ 장애
+<!-- notionvc: 19dd2348-ab56-404b-91ea-016dbb4d0b54 --># Fault Injetion
 
 - 각 애플리케이션 Pod는 1개의 AZ당 2대씩 배치
-    - FE
-        - A : 2 pod
-        - C : 2 pod
-    - BE
-        - A : 2 pod
-        - C : 2 pod
-    - AI
-        - A : 2 pod
-        - B : 2 pod
-    - envoy
-        - A : 2 pod
-        - C : 2 pod
-    - Chat
-        - B : 2 pod
-        - C : 2 pod
-
-| 실험 | 네트워크 차단 | EBS | 노드 증설 ASG | RDS Faliover |
-| --- | --- | --- | --- | --- |
-| az-outage 2a | 2a 서브넷 |  Prometheus-1, Loki-1 |  ai·api·system 2a | 없음 (2a에 주 DB 없음) |
-| az-outage 2b | 2b 서브넷 | 없음 | ai·chat 2b | api |
-| az-outage 2c | 2c 서브넷 | Redis, Vault, Prometheus-0, Loki-0 | api·chat·system 2c |  chat, ai |
-|  stop-general 2a / 2c | general 노드 1대씩 멈춤 |  |  |  |
-
-## 결과
 
 ### 1. 1번째 AZ-C 장애  (Network, EBS, ASG)
 
@@ -975,7 +968,7 @@ FIS 시작 시간 10:27:23
 - 요청 18만 4,095건 중 48건 실패, 실패율 0.026%
 - 48건 모두 완료 후 1분 안에 발생, 그 뒤로는 0건
 - 응답 속도
-    - p50 50ms, p95 140ms
+    - p50 50, p95 170ms
     - 약 1분 동안 p99가 1.4 ~ 2.9초로 튀는 요청이 일부 존재
     - 전체 Failover 완료 1분 뒤부터 p95 72~80ms, p99 약 190ms로 안정
 - SLO 99.9% 기준 Error Budget
