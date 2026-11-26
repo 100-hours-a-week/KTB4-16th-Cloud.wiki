@@ -1,7 +1,3 @@
-<h1>Fault Injetion</h1>
-<ul>
-<li>각 애플리케이션 Pod는 1개의 AZ당 2대씩 배치</li>
-</ul>
 <h3>1. 1번째 AZ-C 장애  (Network, EBS, ASG)</h3>
 <ul>
 <li>
